@@ -14,7 +14,7 @@ FROM docker.io/hadolint/hadolint:v2.15.1-alpine AS hadolint
 FROM docker.io/goodwithtech/dockle:v0.4.15 AS dockle
 FROM gcr.io/k8s-skaffold/skaffold:v2.25.0 AS skaffold
 FROM ghcr.io/opentofu/opentofu:1.13.11-minimal AS opentofu
-FROM docker.io/hashicorp/terraform:1.17.2 AS terraform
+FROM docker.io/hashicorp/terraform:1.17.3 AS terraform
 FROM registry.gitlab.com/gitlab-org/cli:v1.119.0 AS gitlab-cli
 FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 

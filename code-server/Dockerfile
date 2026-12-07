@@ -16,7 +16,7 @@ FROM gcr.io/k8s-skaffold/skaffold:v2.25.0 AS skaffold
 FROM ghcr.io/opentofu/opentofu:1.13.11-minimal AS opentofu
 FROM docker.io/hashicorp/terraform:1.17.2 AS terraform
 FROM registry.gitlab.com/gitlab-org/cli:v1.119.0 AS gitlab-cli
-FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 FROM ghcr.io/coder/code-server:4.146.0-noble
 ARG TARGETOS

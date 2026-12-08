@@ -1,0 +1,47 @@
+---
+name: Build metrics-app container image
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "metrics-app/**"
+      - ".github/workflows/metrics-app.yml"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "metrics-app/**"
+      - ".github/workflows/metrics-app.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: metrics-app/go.mod
+          cache-dependency-path: metrics-app/go.sum
+      - name: Test application
+        working-directory: metrics-app
+        run: go test ./...
+
+  get-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Retrieve application version
+        id: version
+        run: |
+          version=$(awk -F= '/^ARG APP_VERSION=/ {print $2}' metrics-app/Dockerfile)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [test, get-version]
+    uses: ./.github/workflows/generic-docker-build.yml
+    with:
+      image-folder: metrics-app
+      image-tag: ${{ needs.get-version.outputs.version }}

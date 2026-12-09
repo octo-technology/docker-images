@@ -35,6 +35,19 @@ var (
 
 const addr = ":8080"
 
+// notFound is the handler name of the requests matching no route: 404 and
+// 405 answered by the mux, and its path-cleaning redirects.
+const notFound = "NotFound"
+
+// methods are the HTTP methods reported as is in the "method" label of the
+// metrics. Any other method is reported as "other": clients choose the
+// method, so it must not create an unbounded number of series.
+var methods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true,
+	http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true,
+	http.MethodConnect: true, http.MethodOptions: true, http.MethodTrace: true,
+}
+
 // route declares one HTTP endpoint. The route table is the single source of
 // truth: it drives the serve mux, the "handler" label of the metrics, the
 // "handler" field of the access logs and the access-log exemption of health
@@ -42,35 +55,34 @@ const addr = ":8080"
 type route struct {
 	name    string // handler name, used as metrics label and log field
 	pattern string // net/http routing pattern (method + path)
-	path    string // request path matching the pattern
 	handler http.HandlerFunc
 	quiet   bool // true to omit the access log entry (health checks)
 }
 
 // app wires the HTTP handlers, the Prometheus registry and the middlewares.
 type app struct {
-	hostname     string
-	version      string
-	buildDate    string
-	handler      http.Handler // complete middleware chain, ready to serve
-	promHandler  http.Handler // Prometheus exposition
-	fakeLoad     prometheus.Gauge
-	requests     *prometheus.CounterVec
-	duration     *prometheus.HistogramVec
-	names        map[string]string // request path -> handler name
-	quiet        map[string]bool   // request path -> skip access log
-	accessLogger *slog.Logger
+	hostname       string
+	version        string
+	buildDate      string
+	handler        http.Handler   // complete middleware chain, ready to serve
+	mux            *http.ServeMux // routes the requests to the route handlers
+	promHandler    http.Handler   // Prometheus exposition
+	fakeLoad       prometheus.Gauge
+	requests       *prometheus.CounterVec
+	duration       *prometheus.HistogramVec
+	routeByPattern map[string]route // routing pattern -> route
+	accessLogger   *slog.Logger
 }
 
 // routes returns the HTTP contract of the application: the one of the
 // reference binary, minus the /trollolo routes backed by Redis.
 func (a *app) routes() []route {
 	return []route{
-		{name: "Default", pattern: "GET /{$}", path: "/", handler: a.defaultHandler},
-		{name: "Healthz", pattern: "GET /healthz", path: "/healthz", handler: a.healthzHandler, quiet: true},
-		{name: "Sickz", pattern: "GET /sickz", path: "/sickz", handler: a.sickzHandler},
-		{name: "Version", pattern: "GET /version", path: "/version", handler: a.versionHandler},
-		{name: "Metrics", pattern: "GET /metrics", path: "/metrics", handler: a.promHandler.ServeHTTP},
+		{name: "Default", pattern: "GET /{$}", handler: a.defaultHandler},
+		{name: "Healthz", pattern: "GET /healthz", handler: a.healthzHandler, quiet: true},
+		{name: "Sickz", pattern: "GET /sickz", handler: a.sickzHandler},
+		{name: "Version", pattern: "GET /version", handler: a.versionHandler},
+		{name: "Metrics", pattern: "GET /metrics", handler: a.promHandler.ServeHTTP},
 	}
 }
 
@@ -82,12 +94,12 @@ func newApp(hostname, version, buildDate string, accessLogger *slog.Logger) *app
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
 	a := &app{
-		hostname:     hostname,
-		version:      version,
-		buildDate:    buildDate,
-		accessLogger: accessLogger,
-		names:        make(map[string]string),
-		quiet:        make(map[string]bool),
+		hostname:       hostname,
+		version:        version,
+		buildDate:      buildDate,
+		accessLogger:   accessLogger,
+		mux:            http.NewServeMux(),
+		routeByPattern: make(map[string]route),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "http_requests_total",
 			Help: "Total number of HTTP requests made.",
@@ -115,24 +127,32 @@ func newApp(hostname, version, buildDate string, accessLogger *slog.Logger) *app
 	// default handler used by the reference application.
 	a.promHandler = promhttp.InstrumentMetricHandler(registry, promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 
-	mux := http.NewServeMux()
 	for _, rt := range a.routes() {
-		mux.HandleFunc(rt.pattern, rt.handler)
-		a.names[rt.path] = rt.name
-		a.quiet[rt.path] = rt.quiet
+		a.mux.HandleFunc(rt.pattern, rt.handler)
+		a.routeByPattern[rt.pattern] = rt
 	}
 
-	a.handler = a.withAccessLog(a.withMetrics(mux))
+	a.handler = a.instrument(a.mux)
 	return a
 }
 
-// handlerName returns the name of the handler serving path, "NotFound"
-// when no route matches (404 and 405 answered by the mux).
-func (a *app) handlerName(path string) string {
-	if name, ok := a.names[path]; ok {
-		return name
+// routeFor returns the route serving r. Requests matching no route (404, 405
+// and redirects answered by the mux) get a route named "NotFound", which is
+// never quiet.
+func (a *app) routeFor(r *http.Request) route {
+	_, pattern := a.mux.Handler(r)
+	if rt, ok := a.routeByPattern[pattern]; ok {
+		return rt
 	}
-	return "NotFound"
+	return route{name: notFound}
+}
+
+// methodLabel returns the value of the "method" label for method.
+func methodLabel(method string) string {
+	if methods[method] {
+		return strings.ToLower(method)
+	}
+	return "other"
 }
 
 func (a *app) defaultHandler(w http.ResponseWriter, r *http.Request) {
@@ -151,23 +171,22 @@ func (a *app) sickzHandler(w http.ResponseWriter, _ *http.Request) {
 
 func (a *app) versionHandler(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	if err := json.NewEncoder(w).Encode(map[string]any{
 		"commit_hash": a.version,
 		"build_date":  parseBuildDate(a.buildDate),
-	})
+	}); err != nil {
+		slog.Warn("write /version response", "error", err)
+	}
 }
 
-// parseBuildDate converts buildDate to a Unix timestamp. It accepts either
-// an epoch (legacy builds) or an RFC 3339 date (the format passed by the
-// repository build pipeline) and falls back to 0.
+// parseBuildDate converts buildDate, a Unix timestamp (SOURCE_DATE_EPOCH)
+// or "unknown" for local builds, to an integer. It falls back to 0.
 func parseBuildDate(buildDate string) int64 {
-	if ts, err := strconv.ParseInt(buildDate, 10, 64); err == nil {
-		return ts
+	ts, err := strconv.ParseInt(buildDate, 10, 64)
+	if err != nil {
+		return 0
 	}
-	if t, err := time.Parse(time.RFC3339, buildDate); err == nil {
-		return t.Unix()
-	}
-	return 0
+	return ts
 }
 
 // statusWriter stores the status code produced by the wrapped handler so
@@ -182,23 +201,15 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
-// withMetrics instruments every request - including the 404 and 405
-// answered by the mux - with the request counter and the duration
-// histogram, labeled by status code, handler and HTTP method.
-func (a *app) withMetrics(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r)
-		name := a.handlerName(r.URL.Path)
-		a.duration.WithLabelValues(name).Observe(time.Since(start).Seconds())
-		a.requests.WithLabelValues(strconv.Itoa(sw.status), name, strings.ToLower(r.Method)).Inc()
-	})
+// Unwrap gives http.ResponseController access to the wrapped writer.
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
-// newAccessLogger builds the JSON logger for request lines. Keys are
-// aligned with the format produced by the reference application.
-func newAccessLogger(output io.Writer) *slog.Logger {
+// newLogger builds a JSON logger whose keys are aligned with the format
+// produced by the reference application. It is used for the access logs and
+// for the application logs, so stdout carries a single log format.
+func newLogger(output io.Writer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{
 		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
 			switch attr.Key {
@@ -214,29 +225,35 @@ func newAccessLogger(output io.Writer) *slog.Logger {
 	}))
 }
 
-// withAccessLog emits one structured log line per request, with the same
-// fields as the reference application. Health checks are silenced to keep
-// the log stream readable.
-func (a *app) withAccessLog(next http.Handler) http.Handler {
+// instrument wraps every request - including the 404 and 405 answered by
+// the mux - with:
+//   - the request counter and the duration histogram, labeled by status
+//     code, handler and HTTP method;
+//   - one structured access log line, with the same fields as the reference
+//     application. Health checks are silenced to keep the log stream readable.
+func (a *app) instrument(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.quiet[r.URL.Path] {
-			next.ServeHTTP(w, r)
+		start := time.Now()
+		rt := a.routeFor(r)
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		elapsed := time.Since(start)
+
+		a.duration.WithLabelValues(rt.name).Observe(elapsed.Seconds())
+		a.requests.WithLabelValues(strconv.Itoa(sw.status), rt.name, methodLabel(r.Method)).Inc()
+		if rt.quiet {
 			return
 		}
-		start := time.Now()
-		defer func() {
-			a.accessLogger.Info("API call",
-				"@marker", []string{"sourcecode", "golang"},
-				"appname", "/app",
-				"duration_ns", time.Since(start).Nanoseconds(),
-				"handler", a.handlerName(r.URL.Path),
-				"hostname", a.hostname,
-				"method", r.Method,
-				"remote_addr", r.RemoteAddr,
-				"request_url", r.URL.RequestURI(),
-			)
-		}()
-		next.ServeHTTP(w, r)
+		a.accessLogger.Info("API call",
+			"@marker", []string{"sourcecode", "golang"},
+			"appname", "/app",
+			"duration_ns", elapsed.Nanoseconds(),
+			"handler", rt.name,
+			"hostname", a.hostname,
+			"method", r.Method,
+			"remote_addr", r.RemoteAddr,
+			"request_url", r.URL.RequestURI(),
+		)
 	})
 }
 
@@ -261,7 +278,7 @@ func run() error {
 	if err != nil {
 		hostname = "unknown"
 	}
-	a := newApp(hostname, version, buildDate, newAccessLogger(os.Stdout))
+	a := newApp(hostname, version, buildDate, slog.Default())
 
 	server := &http.Server{
 		Addr:              addr,
@@ -297,7 +314,7 @@ func run() error {
 }
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	slog.SetDefault(newLogger(os.Stdout))
 	if err := run(); err != nil {
 		slog.Error("application failed", "error", err)
 		os.Exit(1)

@@ -36,7 +36,9 @@ jobs:
     needs: test
     uses: ./.github/workflows/generic-docker-build.yml
     with:
+      image-folder: metrics-app
       # Bump this version to release: it is both the image tag and the
       # application version (app_info label, /version, OCI image label),
-      # thanks to the VERSION build-arg passed by generic-docker-build.yml.
+      # thanks to the VERSION build-arg enabled by pass-build-metadata.
       image-tag: 1.0.0
+      pass-build-metadata: true

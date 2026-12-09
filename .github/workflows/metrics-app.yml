@@ -1,0 +1,42 @@
+---
+name: Build metrics-app container image
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "metrics-app/**"
+      - ".github/workflows/metrics-app.yml"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "metrics-app/**"
+      - ".github/workflows/metrics-app.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: metrics-app/go.mod
+          cache-dependency-path: metrics-app/go.sum
+      - name: Check formatting
+        working-directory: metrics-app
+        run: test -z "$(gofmt -l .)"
+      - name: Vet code
+        working-directory: metrics-app
+        run: go vet ./...
+      - name: Test application
+        working-directory: metrics-app
+        run: go test ./...
+
+  build:
+    needs: test
+    uses: ./.github/workflows/generic-docker-build.yml
+    with:
+      # Bump this version to release: it is both the image tag and the
+      # application version (app_info label, /version, OCI image label),
+      # thanks to the VERSION build-arg passed by generic-docker-build.yml.
+      image-tag: 1.0.0

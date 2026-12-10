@@ -6,7 +6,7 @@ FROM docker.io/library/docker:29.10.1-cli AS docker
 FROM docker.io/docker/buildx-bin:0.39.1 AS buildx
 FROM docker.io/rancher/kubectl:v1.36.2 AS kubectl
 FROM ghcr.io/aquasecurity/trivy:0.77.0 AS trivy
-FROM docker.io/derailed/k9s:v0.50.18 AS k9s
+FROM docker.io/derailed/k9s:v0.60.0 AS k9s
 FROM ghcr.io/wagoodman/dive:v0.13.1 AS dive
 FROM ghcr.io/grafana/k6:2.4.0 AS k6
 FROM docker.io/alpine/helm:4.3.2 AS helm

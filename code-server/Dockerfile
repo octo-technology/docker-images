@@ -18,7 +18,7 @@ FROM docker.io/hashicorp/terraform:1.17.3 AS terraform
 FROM registry.gitlab.com/gitlab-org/cli:v1.119.0 AS gitlab-cli
 FROM ghcr.io/astral-sh/uv:0.13.14 AS uv
 
-FROM ghcr.io/coder/code-server:4.149.1-noble
+FROM ghcr.io/coder/code-server:4.150.0-noble
 ARG TARGETOS
 ARG TARGETARCH
 

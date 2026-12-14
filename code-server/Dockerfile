@@ -4,7 +4,7 @@ FROM docker.io/prom/alertmanager:v0.35.1 AS alertmanager
 FROM public.ecr.aws/aws-cli/aws-cli:2.43.6 AS aws-cli
 FROM docker.io/library/docker:29.10.1-cli AS docker
 FROM docker.io/docker/buildx-bin:0.39.1 AS buildx
-FROM docker.io/rancher/kubectl:v1.36.2 AS kubectl
+FROM registry.k8s.io/kubectl:v1.37.3 AS kubectl
 FROM ghcr.io/aquasecurity/trivy:0.77.0 AS trivy
 FROM docker.io/derailed/k9s:v0.60.0 AS k9s
 FROM ghcr.io/wagoodman/dive:v0.13.1 AS dive

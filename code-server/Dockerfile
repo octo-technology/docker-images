@@ -18,19 +18,24 @@ FROM docker.io/hashicorp/terraform:1.17.3 AS terraform
 FROM registry.gitlab.com/gitlab-org/cli:v1.119.0 AS gitlab-cli
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
-FROM ghcr.io/coder/code-server:4.151.0-noble
+# Base Ubuntu 26.04 LTS (resolute) en remplacement de 24.04 (noble).
+# CACHE_BUST (bucket de semaine ISO injecté par la CI) fait partie de la clé de
+# cache buildx : il force la ré-exécution de la couche apt au plus une fois par
+# semaine, pour éviter de servir indéfiniment une couche figée avec des paquets
+# obsolètes (ex. linux-libc-dev) et donc vulnérables.
+FROM ghcr.io/coder/code-server:4.151.0-resolute
 ARG TARGETOS
 ARG TARGETARCH
+ARG CACHE_BUST
 
 # Nécessaire pour installer les paquets (UID numérique = root, requis par hadolint DL3066)
 USER 0
 WORKDIR /home/coder
 ENV DEBIAN_FRONTEND=noninteractive TZ=Europe/Paris
 # Mettre à jour les paquets et installer les dépendances
-# Acquire::Retries : résilience réseau ; la chaîne de commande fait partie de la
-# clé de cache buildx — toute modification ici force la ré-exécution de la
-# couche apt (et donc la récupération des mises à jour de sécurité nobles).
-RUN apt-get -y -o Acquire::Retries=3 update && apt-get -y -o Acquire::Retries=3 install --no-install-recommends \
+# Acquire::Retries : résilience réseau.
+RUN echo "apt cache-bust: ${CACHE_BUST:-none}" && \
+    apt-get -y -o Acquire::Retries=3 update && apt-get -y -o Acquire::Retries=3 install --no-install-recommends \
     git \
     vim \
     wget \
@@ -43,15 +48,15 @@ RUN apt-get -y -o Acquire::Retries=3 update && apt-get -y -o Acquire::Retries=3 
     bind9-utils \
     gettext-base \
     apache2-utils \
-    emacs \
+    emacs-nox \
     jq \
     ipcalc \
     xz-utils \
     gron \
     python3-pip \
     python3-venv \
-    # Nettoyer les fichiers inutiles
-    && apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    # Nettoyer les fichiers inutiles et supprimer les dépendances orphelines
+    && apt-get -y autoremove --purge && apt-get clean && rm -rf /var/lib/apt/lists/* && \
     rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem && \
     # Création d'alias python/pip => python3/pip3
     ln -s /usr/bin/python3 /usr/local/bin/python && \

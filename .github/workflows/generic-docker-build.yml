@@ -28,6 +28,14 @@ on:
         required: false
         type: boolean
         default: false
+      cache-bust:
+        description: >-
+          Re-execute cached layers (typically the apt layer) at most once per
+          ISO week by passing a CACHE_BUST build-arg whose value changes weekly.
+          The target Dockerfile must declare and use an ARG CACHE_BUST.
+        required: false
+        type: boolean
+        default: false
 
 env:
   REGISTRY: ghcr.io
@@ -60,16 +68,28 @@ jobs:
       # stable across re-runs of the same commit, which keeps the build cache
       # effective and the image reproducible. BuildKit also uses it as the
       # image creation date.
+      #
+      # CACHE_BUST is an ISO week bucket (e.g. 2026-W52): it changes once per
+      # week, so cached layers that consume it (typically the apt layer) are
+      # re-executed weekly to pick up security updates instead of being served
+      # stale forever.
       - name: Compute build metadata
         id: build-metadata
-        if: ${{ inputs.pass-build-metadata }}
+        if: ${{ inputs.pass-build-metadata || inputs.cache-bust }}
         env:
           IMAGE_TAG: ${{ inputs.image-tag }}
+          PASS_BUILD_METADATA: ${{ inputs.pass-build-metadata }}
+          CACHE_BUST_ENABLED: ${{ inputs.cache-bust }}
         run: |
           {
             echo "build-args<<EOF"
-            echo "VERSION=${IMAGE_TAG}"
-            echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)"
+            if [ "${PASS_BUILD_METADATA}" = "true" ]; then
+              echo "VERSION=${IMAGE_TAG}"
+              echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)"
+            fi
+            if [ "${CACHE_BUST_ENABLED}" = "true" ]; then
+              echo "CACHE_BUST=$(date -u +%G-W%V)"
+            fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
